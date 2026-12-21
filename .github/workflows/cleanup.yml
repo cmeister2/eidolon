@@ -1,8 +1,6 @@
 name: Cleanup
 
 on:
-  schedule:
-    - cron: "47 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -10,12 +8,26 @@ permissions:
   packages: write
 
 jobs:
-  cleanup:
+  read-tags:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.tags.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: tags
+        run: echo "tags=$(jq -c 'keys' tags.json)" >> "$GITHUB_OUTPUT"
+
+  cleanup:
+    needs: read-tags
+    runs-on: ubuntu-latest
+    # A missing package must not interrupt cleanup for the other tags.
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJson(needs.read-tags.outputs.tags) }}
     steps:
       - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1
         with:
-          # Must match the tag families in tags.json
-          packages: eidolon/gb,eidolon/us,eidolon/global
-          # 4 weeks of weekly publishes
+          package: eidolon/${{ matrix.tag }}
           keep-n-tagged: 4

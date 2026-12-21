@@ -1,46 +1,69 @@
-name: Fetch public DNS CSVs
-description: Restore or fetch public-dns.info CSVs, then upload them for this workflow run.
+name: Fetch resolver sources
+description: Restore or fetch resolver sources (public-dns.info CSV + openresolvers list), then upload them for this workflow run.
 
 inputs:
   user-agent-prefix:
-    description: Prefix for the public-dns.info User-Agent header.
+    description: Prefix for the source User-Agent header.
     required: true
 
 runs:
   using: composite
   steps:
-    - name: Get CSV cache key
+    - name: Get source cache key
       id: date
       shell: bash
       run: |
         tags_hash=$(sha256sum tags.json | awk '{print $1}')
-        echo "key=public-dns-csvs-${tags_hash}-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-    - name: Restore CSV cache
+        sources_hash=$(sha256sum src/eidolon/sources.py | awk '{print $1}')
+        echo "key=resolver-sources-${tags_hash}-${sources_hash}-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+    - name: Restore source cache
       id: cache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: csvs/
         key: ${{ steps.date.outputs.key }}
     - if: steps.cache.outputs.cache-hit != 'true'
-      name: Fetch CSVs
+      name: Fetch sources
       shell: bash
       env:
         USER_AGENT_PREFIX: ${{ inputs.user-agent-prefix }}
       run: |
         set -euo pipefail
         mkdir -p csvs
-        jq -r 'to_entries[] | [.key, .value] | @tsv' tags.json | while IFS=$'\t' read -r tag csv_path; do
+        ua="${USER_AGENT_PREFIX}/${GITHUB_SHA} (+https://github.com/${GITHUB_REPOSITORY})"
+
+        # Global public-dns.info CSV: the input for the `global` tag and for
+        # country-derived tags (filtered client-side by country_code).
+        curl --fail --location --retry 5 --retry-delay 2 --connect-timeout 30 \
+          --user-agent "${ua}" \
+          --output "csvs/global.csv" \
+          "https://public-dns.info/nameservers.csv"
+
+        # openresolvers plain IP list (digest-pinned via renovate).
+        openresolvers_url=$(grep -oP '(?<=OPENRESOLVERS_URL = ")[^"]+' src/eidolon/sources.py)
+        curl --fail --location --retry 5 --retry-delay 2 --connect-timeout 30 \
+          --user-agent "${ua}" \
+          --output "csvs/openresolvers.txt" \
+          "${openresolvers_url}"
+
+        # Legacy string-valued tags that point at their own (non-global) CSV.
+        jq -r 'to_entries[] | select(.value | type == "string") | select(.value != "nameservers.csv") | [.key, .value] | @tsv' tags.json | while IFS=$'\t' read -r tag path; do
           curl --fail --location --retry 5 --retry-delay 2 --connect-timeout 30 \
-            --user-agent "${USER_AGENT_PREFIX}/${GITHUB_SHA} (+https://github.com/${GITHUB_REPOSITORY})" \
+            --user-agent "${ua}" \
             --output "csvs/${tag}.csv" \
-            "https://public-dns.info/${csv_path}"
+            "https://public-dns.info/${path}"
         done
-    - name: Check CSVs
+    - name: Check sources
       shell: bash
-      run: test -n "$(find csvs -name '*.csv' -print -quit)"
-    - name: Upload CSVs
+      run: |
+        test -s csvs/global.csv
+        test -s csvs/openresolvers.txt
+    - name: Upload sources
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: public-dns-csvs
-        path: csvs/*.csv
+        path: |
+          csvs/global.csv
+          csvs/openresolvers.txt
+          csvs/*.csv
         if-no-files-found: error
