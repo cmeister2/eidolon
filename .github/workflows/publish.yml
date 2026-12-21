@@ -43,16 +43,12 @@ jobs:
       - name: Install eidolon
         run: pip install .
       - name: Generate all configs
-        run: |
-          for tag in $(jq -r 'keys[]' tags.json); do
-            mkdir -p "configs/${tag}"
-            eidolon --file "csvs/${tag}.csv" --output "configs/${tag}/nginx.conf"
-          done
+        run: bash scripts/generate-configs.sh csvs configs
       - name: Upload configs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nginx-configs
-          path: configs/**/nginx.conf
+          path: configs/**/*
           if-no-files-found: error
 
   publish:
@@ -99,3 +95,10 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ matrix.tag }}
             ghcr.io/${{ github.repository }}/${{ matrix.tag }}:${{ steps.date.outputs.stamp }}
+
+      - name: Keep the four latest date-stamped images
+        if: success() && github.ref == 'refs/heads/main'
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1
+        with:
+          package: eidolon/${{ matrix.tag }}
+          keep-n-tagged: 4

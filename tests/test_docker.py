@@ -44,9 +44,13 @@ def container_port() -> Generator[int, None, None]:
     """Build the image, start a container on a random port, yield it, then clean up."""
     assert DOCKER is not None
 
-    source_args = ["--tag", "global"]
     if global_csv := os.environ.get("EIDOLON_GLOBAL_CSV"):
         source_args = ["--file", global_csv]
+    else:
+        source_args = ["--tag", "global"]
+    source_args += ["--sources", "pdns,openresolvers"]
+    if openresolvers_file := os.environ.get("EIDOLON_OPENRESOLVERS_FILE"):
+        source_args += ["--openresolvers-file", openresolvers_file]
 
     subprocess.run(
         ["eidolon", *source_args, "--output", "nginx.conf"],
@@ -60,6 +64,15 @@ def container_port() -> Generator[int, None, None]:
         timeout=300,
     )
 
+    # Validate the generated config inside the image before starting it.
+    subprocess.run(
+        [DOCKER, "run", "--rm", IMAGE_NAME, "nginx", "-t"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
     port = random.randint(10000, 60000)
     container_id = subprocess.run(
         [
@@ -69,6 +82,8 @@ def container_port() -> Generator[int, None, None]:
             "-d",
             "-p",
             f"127.0.0.1:{port}:5353/udp",
+            "-p",
+            f"127.0.0.1:{port}:5353/tcp",
             IMAGE_NAME,
         ],
         capture_output=True,
@@ -102,7 +117,7 @@ def container_port() -> Generator[int, None, None]:
 
 
 def _dig(
-    port: int, domain: str, record_type: str = "A"
+    port: int, domain: str, record_type: str = "A", *flags: str
 ) -> subprocess.CompletedProcess[str]:
     """Run a dig query against the container."""
     assert DIG is not None
@@ -116,6 +131,7 @@ def _dig(
             record_type,
             "+time=2",
             "+tries=1",
+            *flags,
         ],
         check=False,
         capture_output=True,
@@ -124,16 +140,24 @@ def _dig(
     )
 
 
-def _dig_with_retry(port: int, domain: str, retries: int = 10) -> bool:
+def _dig_with_retry(port: int, domain: str, retries: int = 10, *flags: str) -> bool:
     """Try resolving a domain multiple times, succeeding if any attempt works.
 
     With a round-robin of public resolvers, some upstreams may be unresponsive.
     Each retry hits a different upstream.
     """
     for _ in range(retries):
-        result = _dig(port, domain, "A")
+        result = _dig(port, domain, "A", *flags)
         if result.returncode == 0 and "ANSWER SECTION" in result.stdout:
             return True
+    return False
+
+
+def _has_tc(stdout: str) -> bool:
+    """Return whether dig reported a truncated (TC=1) response."""
+    for line in stdout.splitlines():
+        if line.startswith(";; flags:"):
+            return " tc" in line
     return False
 
 
@@ -153,3 +177,36 @@ def test_resolves_txt_record(container_port: int) -> None:
         if result.returncode == 0 and "ANSWER SECTION" in result.stdout:
             return
     pytest.fail("Failed to resolve TXT record after retries")
+
+
+@skip_no_docker
+@skip_no_dig
+def test_resolves_over_tcp(container_port: int) -> None:
+    """The TCP listener should answer queries that arrive over TCP."""
+    assert _dig_with_retry(container_port, "google.com", 10, "+tcp"), (
+        "Failed to resolve A record over TCP"
+    )
+
+
+@skip_no_docker
+@skip_no_dig
+def test_truncation_retries_over_tcp(container_port: int) -> None:
+    """A >512-byte response is truncated over UDP and completes over TCP.
+
+    The root DNSKEY RRset reliably exceeds 512 bytes, so a +bufsize=512 query
+    comes back with TC=1 over UDP (``+ignore`` stops dig retrying TCP on its
+    own) and then succeeds over TCP.
+    """
+    truncated = False
+    for _ in range(5):
+        result = _dig(container_port, ".", "DNSKEY", "+bufsize=512", "+ignore")
+        if _has_tc(result.stdout):
+            truncated = True
+            break
+    assert truncated, "Expected a truncated (TC=1) response over UDP"
+
+    for _ in range(5):
+        result = _dig(container_port, ".", "DNSKEY", "+bufsize=512", "+tcp")
+        if result.returncode == 0 and "ANSWER SECTION" in result.stdout:
+            return
+    pytest.fail("Failed to resolve DNSKEY over TCP after retries")
