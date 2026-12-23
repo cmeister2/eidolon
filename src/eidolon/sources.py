@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from eidolon.filter import Resolver, parse_ip_list, parse_pdns_csv
 
-OPENRESOLVERS_URL = "https://raw.githubusercontent.com/OpenResolversFoundation/openresolvers/b5e78cc003a7beff224990ca097bbab562cb2566/resolvers.txt"
+OPENRESOLVERS_URL = "https://raw.githubusercontent.com/OpenResolversFoundation/openresolvers/7587e070e5a1b080458bd8819c749bde514da088/resolvers.txt"
 
 
 @dataclass(frozen=True)
