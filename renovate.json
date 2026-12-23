@@ -4,7 +4,9 @@
   "customManagers": [
     {
       "customType": "regex",
-      "fileMatch": ["^src/eidolon/sources\\.py$"],
+      "managerFilePatterns": [
+        "/^src/eidolon/sources\\.py$/"
+      ],
       "matchStrings": [
         "OpenResolversFoundation/openresolvers/(?<currentDigest>[a-f0-9]{40})/resolvers\\.txt"
       ],
